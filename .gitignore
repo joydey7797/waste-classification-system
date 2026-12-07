@@ -1,23 +1,71 @@
-# Python
+
+# ==============================
+# DATASETS
+# ==============================
+Dataset/
+dataset/
+data/
+raw/
+hf_raw/
+split/
+*.zip
+*.tar
+*.tar.gz
+
+# ==============================
+# PYTHON ENVIRONMENT
+# ==============================
+.venv/
+venv/
+env/
+ENV/
+
+# ==============================
+# PYTHON CACHE
+# ==============================
 __pycache__/
 *.py[cod]
-venv/
-.venv/
+*$py.class
+.pytest_cache/
 
-# Dataset - keep images locally
-dataset/
+# ==============================
+# TRAINED MODELS
+# ==============================
+*.h5
+*.keras
+*.pt
+*.pth
+*.onnx
+*.tflite
+*.pb
+checkpoints/
 
-# Trained models
-models/*.h5
-models/*.keras
-models/*.pt
-models/*.pth
+# ==============================
+# LOGS AND OUTPUTS
+# ==============================
+logs/
+runs/
+outputs/
+temp/
+*.log
 
-# Jupyter
+# ==============================
+# JUPYTER
+# ==============================
 .ipynb_checkpoints/
 
-# VS Code
+# ==============================
+# IDE AND OS
+# ==============================
 .vscode/
-
-# Windows
+.idea/
+.DS_Store
 Thumbs.db
+desktop.ini
+
+# ==============================
+# ENVIRONMENT VARIABLES
+# ==============================
+.env
+.env.*
+!.env.example
