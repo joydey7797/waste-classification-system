@@ -1,16 +1,13 @@
-# Python environment
+# Python
+__pycache__/
+*.py[cod]
 venv/
 .venv/
-__pycache__/
-*.pyc
 
-# Dataset
+# Dataset - keep images locally
 dataset/
-*.jpg
-*.jpeg
-*.png
 
-# Model files
+# Trained models
 models/*.h5
 models/*.keras
 models/*.pt
@@ -22,6 +19,5 @@ models/*.pth
 # VS Code
 .vscode/
 
-# System files
-.DS_Store
+# Windows
 Thumbs.db
