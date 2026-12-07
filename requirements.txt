@@ -1,4 +1,21 @@
+
+# Deep Learning
+torch
+torchvision
+
+# Image Processing
 opencv-python
+Pillow
+
+# Data Processing
 numpy
+pandas
+scikit-learn
+
+# Visualization
 matplotlib
-pillow
+seaborn
+
+# Progress and Utilities
+tqdm
+PyYAML
