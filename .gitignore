@@ -1,0 +1,27 @@
+# Python environment
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# Dataset
+dataset/
+*.jpg
+*.jpeg
+*.png
+
+# Model files
+models/*.h5
+models/*.keras
+models/*.pt
+models/*.pth
+
+# Jupyter
+.ipynb_checkpoints/
+
+# VS Code
+.vscode/
+
+# System files
+.DS_Store
+Thumbs.db
