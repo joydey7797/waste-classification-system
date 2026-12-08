@@ -1,7 +1,4 @@
 
-# Deep Learning
-torch
-torchvision
 
 # Image Processing
 opencv-python
