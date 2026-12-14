@@ -3,16 +3,15 @@ import os
 import random
 import copy
 import json
+import gc
 from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn as nn
-import matplotlib.pyplot as plt
 
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, ConcatDataset
 from torchvision import datasets, transforms, models
-from torchvision.models import MobileNet_V3_Small_Weights
 
 
 # ==========================================
@@ -22,24 +21,31 @@ from torchvision.models import MobileNet_V3_Small_Weights
 SEED = 42
 
 DATA_DIR = Path("dataset/split")
+CORRECTION_DIR = Path("dataset/correction_split")
+
 MODEL_DIR = Path("models")
 RESULT_DIR = Path("results")
 
-MODEL_DIR.mkdir(parents=True, exist_ok=True)
-RESULT_DIR.mkdir(parents=True, exist_ok=True)
+SOURCE_MODEL = MODEL_DIR / "real_world_finetuned.pth"
+OUTPUT_MODEL = MODEL_DIR / "real_world_corrected.pth"
 
 IMAGE_SIZE = 224
 BATCH_SIZE = 4
-EPOCHS = 10
-LEARNING_RATE = 0.001
+EPOCHS = 12
 
-NUM_WORKERS = 0  # Safe default for Windows
+# Conservative learning rates for fine-tuning
+BACKBONE_LR = 0.00001
+CLASSIFIER_LR = 0.00005
+
+NUM_WORKERS = 0
 
 DEVICE = torch.device(
     "cuda" if torch.cuda.is_available() else "cpu"
 )
 
-# Reproducibility
+MODEL_DIR.mkdir(parents=True, exist_ok=True)
+RESULT_DIR.mkdir(parents=True, exist_ok=True)
+
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
@@ -47,77 +53,151 @@ torch.manual_seed(SEED)
 if torch.cuda.is_available():
     torch.cuda.manual_seed_all(SEED)
 
-print("=" * 50)
-print("WASTE CLASSIFICATION - MOBILENETV3 SMALL")
-print("=" * 50)
+print("=" * 55)
+print("WASTE CLASSIFIER - REAL-WORLD CORRECTION FINE-TUNING")
+print("=" * 55)
 
 print("Device:", DEVICE)
 
 if DEVICE.type == "cuda":
     print("GPU:", torch.cuda.get_device_name(0))
-    print(
-        "GPU Memory:",
-        round(torch.cuda.get_device_properties(0).total_memory / 1024**3, 2),
-        "GB"
-    )
 
 
 # ==========================================
-# 2. IMAGE TRANSFORMATIONS
+# 2. TRANSFORMATIONS
 # ==========================================
+
+normalization = transforms.Normalize(
+    mean=[0.485, 0.456, 0.406],
+    std=[0.229, 0.224, 0.225]
+)
 
 train_transform = transforms.Compose([
     transforms.RandomResizedCrop(
         IMAGE_SIZE,
-        scale=(0.8, 1.0)
+        scale=(0.85, 1.0)
     ),
     transforms.RandomHorizontalFlip(p=0.5),
-    transforms.RandomRotation(10),
+    transforms.RandomRotation(8),
     transforms.ColorJitter(
-        brightness=0.15,
-        contrast=0.15,
-        saturation=0.15
+        brightness=0.12,
+        contrast=0.12,
+        saturation=0.10
     ),
     transforms.ToTensor(),
-    transforms.Normalize(
-        mean=[0.485, 0.456, 0.406],
-        std=[0.229, 0.224, 0.225]
-    )
+    normalization
 ])
 
 validation_transform = transforms.Compose([
     transforms.Resize(256),
     transforms.CenterCrop(IMAGE_SIZE),
     transforms.ToTensor(),
-    transforms.Normalize(
-        mean=[0.485, 0.456, 0.406],
-        std=[0.229, 0.224, 0.225]
-    )
+    normalization
 ])
 
 
 # ==========================================
-# 3. LOAD DATASET
+# 3. LOAD ORIGINAL DATASET
 # ==========================================
 
-train_dataset = datasets.ImageFolder(
+train_original = datasets.ImageFolder(
     DATA_DIR / "train",
     transform=train_transform
 )
 
-validation_dataset = datasets.ImageFolder(
+val_original = datasets.ImageFolder(
     DATA_DIR / "validation",
     transform=validation_transform
 )
 
-print("\nClasses:", train_dataset.classes)
-print("Class mapping:", train_dataset.class_to_idx)
+print("\nOriginal classes:", train_original.classes)
+print("Class mapping:", train_original.class_to_idx)
 
-if train_dataset.class_to_idx != validation_dataset.class_to_idx:
-    raise ValueError("Training and validation class mappings differ!")
+EXPECTED_CLASSES = ["dry", "wet"]
 
-if len(train_dataset) == 0 or len(validation_dataset) == 0:
-    raise ValueError("Training or validation dataset is empty!")
+if train_original.classes != EXPECTED_CLASSES:
+    raise ValueError(
+        f"Expected classes {EXPECTED_CLASSES}, "
+        f"but found {train_original.classes}"
+    )
+
+if val_original.class_to_idx != train_original.class_to_idx:
+    raise ValueError("Original train/validation mappings differ!")
+
+if len(train_original) == 0 or len(val_original) == 0:
+    raise ValueError("Original dataset is empty!")
+
+
+# ==========================================
+# 4. LOAD CORRECTION IMAGES
+# ==========================================
+
+correction_train = datasets.ImageFolder(
+    CORRECTION_DIR / "train",
+    transform=train_transform
+)
+
+correction_val = datasets.ImageFolder(
+    CORRECTION_DIR / "val",
+    transform=validation_transform
+)
+
+if correction_train.classes != ["dry"]:
+    raise ValueError(
+        "Correction training folder must contain only a 'dry' folder."
+    )
+
+if correction_val.classes != ["dry"]:
+    raise ValueError(
+        "Correction validation folder must contain only a 'dry' folder."
+    )
+
+# ImageFolder assigns dry = 0.
+# Original dataset also uses dry = 0, wet = 1.
+
+train_dataset = ConcatDataset([
+    train_original,
+    correction_train
+])
+
+validation_dataset = ConcatDataset([
+    val_original,
+    correction_val
+])
+
+# Build combined labels for class balancing.
+combined_targets = (
+    list(train_original.targets) +
+    list(correction_train.targets)
+)
+
+class_counts = np.bincount(
+    combined_targets,
+    minlength=2
+)
+
+print("\nOriginal training images:", len(train_original))
+print("New DRY training images:", len(correction_train))
+print("Combined training images:", len(train_dataset))
+
+print("\nOriginal validation images:", len(val_original))
+print("New DRY validation images:", len(correction_val))
+print("Combined validation images:", len(validation_dataset))
+
+print("\nCombined class counts:")
+print("DRY:", int(class_counts[0]))
+print("WET:", int(class_counts[1]))
+
+if len(correction_train) == 0 or len(correction_val) == 0:
+    raise ValueError("Correction dataset is empty!")
+
+if len(class_counts) != 2 or np.any(class_counts == 0):
+    raise ValueError("Both DRY and WET classes must have training images.")
+
+
+# ==========================================
+# 5. DATA LOADERS
+# ==========================================
 
 train_loader = DataLoader(
     train_dataset,
@@ -135,64 +215,78 @@ validation_loader = DataLoader(
     pin_memory=(DEVICE.type == "cuda")
 )
 
-print("\nTraining images:", len(train_dataset))
-print("Validation images:", len(validation_dataset))
-
 
 # ==========================================
-# 4. LOAD MOBILENETV3 SMALL
+# 6. LOAD EXISTING MOBILENET CHECKPOINT
 # ==========================================
 
-print("\nLoading pretrained MobileNetV3Small...")
+print("\nLoading existing fine-tuned model...")
 
-weights = MobileNet_V3_Small_Weights.DEFAULT
+if not SOURCE_MODEL.exists():
+    raise FileNotFoundError(
+        f"Existing checkpoint not found: {SOURCE_MODEL}"
+    )
 
-model = models.mobilenet_v3_small(weights=weights)
+checkpoint = torch.load(
+    SOURCE_MODEL,
+    map_location="cpu",
+    weights_only=False
+)
 
-# Freeze pretrained feature extractor
-for param in model.features.parameters():
-    param.requires_grad = False
+if "class_names" not in checkpoint:
+    raise ValueError("Checkpoint has no class_names information.")
 
-# Replace final classification layer
+if checkpoint["class_names"] != EXPECTED_CLASSES:
+    raise ValueError(
+        f"Checkpoint classes are {checkpoint['class_names']}, "
+        f"expected {EXPECTED_CLASSES}"
+    )
+
+if "model_state_dict" not in checkpoint:
+    raise ValueError("Checkpoint has no model_state_dict.")
+
+model = models.mobilenet_v3_small(weights=None)
+
 input_features = model.classifier[3].in_features
 
 model.classifier[3] = nn.Linear(
     input_features,
-    len(train_dataset.classes)
+    len(EXPECTED_CLASSES)
+)
+
+model.load_state_dict(
+    checkpoint["model_state_dict"],
+    strict=True
 )
 
 model = model.to(DEVICE)
 
-print("MobileNetV3Small loaded successfully!")
+print("Existing DRY/WET model loaded successfully!")
 
-import gc
-
-gc.collect()
-
-if torch.cuda.is_available():
-    torch.cuda.empty_cache()
-
-    print("\nGPU Memory Status:")
-    print(
-        "Allocated:",
-        round(torch.cuda.memory_allocated(0) / 1024**3, 2),
-        "GB"
-    )
-    print(
-        "Reserved:",
-        round(torch.cuda.memory_reserved(0) / 1024**3, 2),
-        "GB"
-    )
 
 # ==========================================
-# 5. LOSS, OPTIMIZER AND MIXED PRECISION
+# 7. FREEZE MOST FEATURES
 # ==========================================
 
-# Account for the difference in dry/wet image counts
-class_counts = np.bincount(train_dataset.targets)
+for param in model.features.parameters():
+    param.requires_grad = False
 
-class_weights = len(train_dataset) / (
-    len(class_counts) * class_counts
+# Fine-tune only the final two feature blocks.
+for block in list(model.features.children())[-2:]:
+    for param in block.parameters():
+        param.requires_grad = True
+
+# Train the classification head.
+for param in model.classifier.parameters():
+    param.requires_grad = True
+
+
+# ==========================================
+# 8. LOSS AND OPTIMIZER
+# ==========================================
+
+class_weights = len(combined_targets) / (
+    2 * class_counts
 )
 
 class_weights = torch.tensor(
@@ -205,14 +299,30 @@ criterion = nn.CrossEntropyLoss(
     weight=class_weights
 )
 
-optimizer = torch.optim.Adam(
-    filter(lambda p: p.requires_grad, model.parameters()),
-    lr=LEARNING_RATE
-)
+backbone_parameters = [
+    p for p in model.features.parameters()
+    if p.requires_grad
+]
+
+classifier_parameters = [
+    p for p in model.classifier.parameters()
+    if p.requires_grad
+]
+
+optimizer = torch.optim.AdamW([
+    {
+        "params": backbone_parameters,
+        "lr": BACKBONE_LR
+    },
+    {
+        "params": classifier_parameters,
+        "lr": CLASSIFIER_LR
+    }
+], weight_decay=0.0001)
 
 scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
     optimizer,
-    mode="max",
+    mode="min",
     factor=0.5,
     patience=2
 )
@@ -224,29 +334,29 @@ scaler = torch.amp.GradScaler(
 
 
 # ==========================================
-# 6. TRAINING FUNCTION
+# 9. TRAINING FUNCTION
 # ==========================================
 
-def train_one_epoch(model, loader):
+def train_one_epoch():
 
     model.train()
-    model.features.eval()
+
+    # Keep the earlier feature blocks frozen.
+    for block in model.features.children():
+        block.eval()
+
+    # Allow the final two feature blocks to train.
+    for block in list(model.features.children())[-2:]:
+        block.train()
 
     running_loss = 0.0
     correct = 0
     total = 0
 
-    for images, labels in loader:
+    for images, labels in train_loader:
 
-        images = images.to(
-            DEVICE,
-            non_blocking=True
-        )
-
-        labels = labels.to(
-            DEVICE,
-            non_blocking=True
-        )
+        images = images.to(DEVICE, non_blocking=True)
+        labels = labels.to(DEVICE, non_blocking=True)
 
         optimizer.zero_grad(set_to_none=True)
 
@@ -255,7 +365,6 @@ def train_one_epoch(model, loader):
             dtype=torch.float16,
             enabled=(DEVICE.type == "cuda")
         ):
-
             outputs = model(images)
             loss = criterion(outputs, labels)
 
@@ -270,17 +379,14 @@ def train_one_epoch(model, loader):
         correct += (predictions == labels).sum().item()
         total += labels.size(0)
 
-    epoch_loss = running_loss / total
-    epoch_accuracy = correct / total
-
-    return epoch_loss, epoch_accuracy
+    return running_loss / total, correct / total
 
 
 # ==========================================
-# 7. VALIDATION FUNCTION
+# 10. VALIDATION FUNCTION
 # ==========================================
 
-def validate(model, loader):
+def validate():
 
     model.eval()
 
@@ -290,24 +396,16 @@ def validate(model, loader):
 
     with torch.no_grad():
 
-        for images, labels in loader:
+        for images, labels in validation_loader:
 
-            images = images.to(
-                DEVICE,
-                non_blocking=True
-            )
-
-            labels = labels.to(
-                DEVICE,
-                non_blocking=True
-            )
+            images = images.to(DEVICE, non_blocking=True)
+            labels = labels.to(DEVICE, non_blocking=True)
 
             with torch.autocast(
                 device_type=DEVICE.type,
                 dtype=torch.float16,
                 enabled=(DEVICE.type == "cuda")
             ):
-
                 outputs = model(images)
                 loss = criterion(outputs, labels)
 
@@ -318,14 +416,11 @@ def validate(model, loader):
             correct += (predictions == labels).sum().item()
             total += labels.size(0)
 
-    epoch_loss = running_loss / total
-    epoch_accuracy = correct / total
-
-    return epoch_loss, epoch_accuracy
+    return running_loss / total, correct / total
 
 
 # ==========================================
-# 8. TRAINING LOOP
+# 11. TRAINING LOOP
 # ==========================================
 
 history = {
@@ -335,29 +430,22 @@ history = {
     "val_accuracy": []
 }
 
-best_accuracy = 0.0
+best_val_loss = float("inf")
 best_state = None
 
-print("\nStarting training...")
-print("=" * 50)
+print("\nStarting correction fine-tuning...")
+print("=" * 55)
 
 for epoch in range(EPOCHS):
 
-    train_loss, train_accuracy = train_one_epoch(
-        model,
-        train_loader
-    )
+    train_loss, train_accuracy = train_one_epoch()
 
-    val_loss, val_accuracy = validate(
-        model,
-        validation_loader
-    )
+    val_loss, val_accuracy = validate()
 
-    scheduler.step(val_accuracy)
+    scheduler.step(val_loss)
 
     history["train_loss"].append(train_loss)
     history["train_accuracy"].append(train_accuracy)
-
     history["val_loss"].append(val_loss)
     history["val_accuracy"].append(val_accuracy)
 
@@ -374,34 +462,39 @@ for epoch in range(EPOCHS):
     )
 
     print(
-        "Learning Rate:",
+        "Backbone LR:",
         optimizer.param_groups[0]["lr"]
     )
 
-    if val_accuracy > best_accuracy:
+    print(
+        "Classifier LR:",
+        optimizer.param_groups[1]["lr"]
+    )
 
-        best_accuracy = val_accuracy
+    if val_loss < best_val_loss:
+
+        best_val_loss = val_loss
         best_state = copy.deepcopy(model.state_dict())
 
         torch.save(
             {
                 "model_state_dict": best_state,
-                "class_names": train_dataset.classes,
+                "class_names": EXPECTED_CLASSES,
                 "image_size": IMAGE_SIZE,
                 "architecture": "mobilenet_v3_small"
             },
-            MODEL_DIR / "best_model.pth"
+            OUTPUT_MODEL
         )
 
-        print("Best model saved!")
+        print("Best corrected model saved!")
 
 
 # ==========================================
-# 9. SAVE TRAINING HISTORY
+# 12. SAVE TRAINING HISTORY
 # ==========================================
 
 with open(
-    RESULT_DIR / "training_history.json",
+    RESULT_DIR / "correction_training_history.json",
     "w"
 ) as file:
 
@@ -409,74 +502,15 @@ with open(
 
 
 # ==========================================
-# 10. PLOT TRAINING RESULTS
+# 13. FINAL SUMMARY
 # ==========================================
 
-epochs_range = range(1, len(history["train_loss"]) + 1)
+print("\n" + "=" * 55)
+print("CORRECTION FINE-TUNING COMPLETED")
+print("=" * 55)
 
-plt.figure(figsize=(12, 5))
-
-plt.subplot(1, 2, 1)
-
-plt.plot(
-    epochs_range,
-    history["train_accuracy"],
-    label="Training Accuracy"
-)
-
-plt.plot(
-    epochs_range,
-    history["val_accuracy"],
-    label="Validation Accuracy"
-)
-
-plt.title("Training vs Validation Accuracy")
-plt.xlabel("Epoch")
-plt.ylabel("Accuracy")
-plt.legend()
-plt.grid(True)
-
-
-plt.subplot(1, 2, 2)
-
-plt.plot(
-    epochs_range,
-    history["train_loss"],
-    label="Training Loss"
-)
-
-plt.plot(
-    epochs_range,
-    history["val_loss"],
-    label="Validation Loss"
-)
-
-plt.title("Training vs Validation Loss")
-plt.xlabel("Epoch")
-plt.ylabel("Loss")
-plt.legend()
-plt.grid(True)
-
-plt.tight_layout()
-
-plt.savefig(
-    RESULT_DIR / "training_curves.png",
-    dpi=300
-)
-
-plt.show()
-
-
-# ==========================================
-# 11. FINAL SUMMARY
-# ==========================================
-
-print("\n" + "=" * 50)
-print("TRAINING COMPLETED")
-print("=" * 50)
-
-print(f"Best Validation Accuracy: {best_accuracy * 100:.2f}%")
-
-print("Best model:", MODEL_DIR / "best_model.pth")
-print("Training curves:", RESULT_DIR / "training_curves.png")
-print("History:", RESULT_DIR / "training_history.json")
+print("Best validation loss:", round(best_val_loss, 4))
+print("Corrected model:", OUTPUT_MODEL)
+print("Original model preserved:", SOURCE_MODEL)
+print("Training history:",
+      RESULT_DIR / "correction_training_history.json")

@@ -4,7 +4,7 @@ from pathlib import Path
 from datetime import datetime
 
 # Dataset directories
-BASE_DIR = Path("dataset/real_world/raw")
+BASE_DIR = Path("dataset/real_world_corrections")
 
 DRY_DIR = BASE_DIR / "dry"
 WET_DIR = BASE_DIR / "wet"
